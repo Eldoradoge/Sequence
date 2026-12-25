@@ -17,6 +17,7 @@ An **offline** luxury parlor-themed Android implementation of the classic **Sequ
   - **One-Eyed Jacks (`J♠`, `J♥`)**: Remove any unlocked opponent chip.
   - **Sequence Locking**: Chips inside completed sequences are locked in antique gold and cannot be removed; a second sequence may share at most 1 chip with an existing sequence.
   - **Dead Card Exchange**: Swap any unplayable card for a fresh draw once per turn.
+  - **Drag Card to Chip**: Drag any card from your hand onto the board—it morphs into your team's glowing 3D poker chip and snaps only to valid matching locations.
 - **Eye-Candy Special Effects & Procedural Audio**:
   - **Two-Eyed Jack Wild Surge**: Expanding cyan/emerald/gold shockwave rings, rotating sunbeams, glittering diamond bursts, board recoil, and crystalline arpeggio audio.
   - **One-Eyed Jack Shatter**: Diagonal fiery slash beam, spinning ceramic shard explosion, impact flash, recoil shake, and synthesized shatter SFX.
@@ -71,7 +72,16 @@ app/src/main/java/com/example/
         └── Type.kt                  # Bundled Cinzel & Plus Jakarta Sans typography
 ```
 
-## Build & Run
+## Download APK via GitHub Actions
+
+This repository includes `.github/workflows/build-apk.yml`, which automatically runs unit tests and builds an installable debug APK on every push to `main`/`master` (or when triggered manually):
+
+1. Open the **Actions** tab in your GitHub repository.
+2. Select the latest **Build Downloadable APK** workflow run.
+3. Under **Artifacts**, download **`sequence-royale-debug-apk`** and extract the `.apk`.
+4. Transfer and install it on your Android device (API 24+).
+
+## Build & Run Locally
 
 1. Open the repository in **Android Studio** (or build via Gradle CLI).
 2. Run unit tests:
