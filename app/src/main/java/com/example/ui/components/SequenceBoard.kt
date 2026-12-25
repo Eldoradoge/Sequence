@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -47,6 +48,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -89,7 +92,9 @@ fun SequenceBoardContainer(
     shakeCounter: Int,
     shakeIntensity: Float,
     isZoomed: Boolean,
-    onCellTap: (GridPos) -> Unit,
+    hoveredCell: GridPos? = null,
+    isHoverValid: Boolean = false,
+    onGridBoundsChanged: (Rect) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Board impact shake on Jack / Sequence effects
@@ -143,7 +148,18 @@ fun SequenceBoardContainer(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(9.dp))
-                    .background(FeltBase),
+                    .background(FeltBase)
+                    .onGloballyPositioned { coords ->
+                        val topLeft = coords.positionInRoot()
+                        onGridBoundsChanged(
+                            Rect(
+                                left = topLeft.x,
+                                top = topLeft.y,
+                                right = topLeft.x + coords.size.width,
+                                bottom = topLeft.y + coords.size.height,
+                            ),
+                        )
+                    },
             ) {
                 val cellSize = maxWidth / BoardLayout.SIZE
                 val rankFontSize = (cellSize.value * 0.33f).coerceIn(8.5f, 16f).sp
@@ -165,6 +181,7 @@ fun SequenceBoardContainer(
                                 val isTarget = pos in validTargets
                                 val isLocked = pos in game.lockedCells
                                 val isLastMove = game.lastMove?.targetPos == pos
+                                val isHovered = hoveredCell == pos
 
                                 BoardCellView(
                                     pos = pos,
@@ -174,13 +191,14 @@ fun SequenceBoardContainer(
                                     isRedSuit = boardCard?.suit?.isRed == true,
                                     chipOwner = chipOwner,
                                     isTarget = isTarget,
+                                    isHovered = isHovered,
+                                    isHoverValid = isHovered && isHoverValid,
                                     selectedJackType = selectedJackType,
                                     isLocked = isLocked,
                                     isLastMove = isLastMove,
                                     pulse = pulse,
                                     rankFontSize = rankFontSize,
                                     suitFontSize = suitFontSize,
-                                    onClick = { onCellTap(pos) },
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxHeight()
@@ -246,16 +264,21 @@ private fun BoardCellView(
     isRedSuit: Boolean,
     chipOwner: Team?,
     isTarget: Boolean,
+    isHovered: Boolean,
+    isHoverValid: Boolean,
     selectedJackType: JackType,
     isLocked: Boolean,
     isLastMove: Boolean,
     pulse: Float,
     rankFontSize: androidx.compose.ui.unit.TextUnit,
     suitFontSize: androidx.compose.ui.unit.TextUnit,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val highlightColor = when {
+        isHovered && !isHoverValid -> StrikeFlame
+        isHoverValid && selectedJackType == JackType.TWO_EYED -> WildCyan
+        isHoverValid && selectedJackType == JackType.ONE_EYED -> StrikeFlame
+        isHoverValid -> GoldBright
         !isTarget -> Color.Transparent
         selectedJackType == JackType.TWO_EYED -> WildCyan
         selectedJackType == JackType.ONE_EYED -> StrikeFlame
@@ -264,6 +287,15 @@ private fun BoardCellView(
 
     val cellBg = when {
         isCorner -> Brush.linearGradient(listOf(AntiqueGold, GoldDeep, WalnutMid))
+        isHovered && !isHoverValid -> Brush.verticalGradient(
+            listOf(Color(0xFFFFD8DE), Color(0xFFFFBDC7)),
+        )
+        isHoverValid && selectedJackType == JackType.TWO_EYED -> Brush.verticalGradient(
+            listOf(Color(0xFFA8F6FF), Color(0xFF7BEBFF)),
+        )
+        isHoverValid && selectedJackType == JackType.NONE -> Brush.verticalGradient(
+            listOf(Color(0xFFFFF3B0), Color(0xFFFFDC66)),
+        )
         isTarget && selectedJackType == JackType.TWO_EYED -> Brush.verticalGradient(
             listOf(Color(0xFFD5FAFF), Color(0xFFB3F0FA)),
         )
@@ -277,9 +309,9 @@ private fun BoardCellView(
         isCorner -> "Corner wild free space"
         chipOwner != null -> "${rankLabel.orEmpty()}${suitSymbol.orEmpty()} occupied by ${chipOwner.displayName}" +
             (if (isLocked) " locked in sequence" else "") +
-            (if (isTarget) ", tap to remove" else "")
+            (if (isTarget) ", drop one-eyed jack here to remove" else "")
         else -> "${rankLabel.orEmpty()}${suitSymbol.orEmpty()} empty" +
-            (if (isTarget) ", tap to place chip" else "")
+            (if (isTarget) ", drop card here to place chip" else "")
     }
 
     Box(
@@ -287,13 +319,7 @@ private fun BoardCellView(
             .clip(RoundedCornerShape(4.dp))
             .background(cellBg)
             .semantics { contentDescription = desc }
-            .testTag("cell_${pos.row}_${pos.col}")
-            .clickable(
-                enabled = isTarget,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
+            .testTag("cell_${pos.row}_${pos.col}"),
         contentAlignment = Alignment.Center,
     ) {
         if (isCorner) {
@@ -337,30 +363,33 @@ private fun BoardCellView(
             )
         }
 
-        // Pulsing Target Highlight Ring
-        if (isTarget) {
+        // Pulsing Target Highlight Ring (plus bold magnetic drop lock ring!)
+        if (isTarget || isHovered) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val stroke = (if (selectedJackType == JackType.TWO_EYED) 2.2f else 3.2f) * density
-                val alpha = if (selectedJackType == JackType.TWO_EYED) {
-                    0.35f + pulse * 0.48f
-                } else {
-                    0.55f + pulse * 0.45f
+                val stroke = when {
+                    isHovered -> 4.0f * density
+                    selectedJackType == JackType.TWO_EYED -> 2.2f * density
+                    else -> 3.2f * density
+                }
+                val alpha = when {
+                    isHovered -> 1.0f
+                    selectedJackType == JackType.TWO_EYED -> 0.35f + pulse * 0.48f
+                    else -> 0.55f + pulse * 0.45f
                 }
                 drawRoundRect(
                     color = highlightColor.copy(alpha = alpha),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f * density),
                     style = Stroke(width = stroke),
                 )
-                if (selectedJackType == JackType.ONE_EYED) {
-                    // Crosshair corner ticks for enemy chip removal target!
+                if ((selectedJackType == JackType.ONE_EYED && isTarget) || isHoverValid) {
                     val cx = size.width / 2f
                     val cy = size.height / 2f
-                    val r = size.minDimension * 0.42f
+                    val r = size.minDimension * if (isHoverValid) 0.45f else 0.42f
                     drawCircle(
-                        color = StrikeFlame.copy(alpha = 0.5f + pulse * 0.5f),
+                        color = highlightColor.copy(alpha = if (isHoverValid) 0.95f else 0.5f + pulse * 0.5f),
                         radius = r,
                         center = Offset(cx, cy),
-                        style = Stroke(width = 2f * density),
+                        style = Stroke(width = (if (isHoverValid) 2.6f else 2f) * density),
                     )
                 }
             }

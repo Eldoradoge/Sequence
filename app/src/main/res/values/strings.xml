@@ -27,10 +27,10 @@
     <string name="pass_device_to">Pass device to</string>
     <string name="deck_label">Deck</string>
     <string name="ai_thinking">Thinking…</string>
-    <string name="select_card_prompt">Select a card to highlight valid spaces</string>
-    <string name="place_chip_prompt">Tap a glowing space to place a chip</string>
-    <string name="wild_jack_prompt">Wild Jack! Place a chip on any open space</string>
-    <string name="remove_jack_prompt">One-Eyed Jack! Tap a glowing enemy chip to remove it</string>
+    <string name="select_card_prompt">Drag a card onto its glowing space on the board</string>
+    <string name="place_chip_prompt">Drag this card onto a glowing matching space</string>
+    <string name="wild_jack_prompt">Wild Jack! Drag onto any open space</string>
+    <string name="remove_jack_prompt">One-Eyed Jack! Drag onto a glowing enemy chip</string>
     <string name="dead_card_prompt">Both spaces are occupied — tap Exchange to draw again</string>
     <string name="no_targets_prompt">No removable enemy chips — tap Exchange to swap this Jack</string>
     <string name="cd_sound_on">Sound enabled, tap to mute</string>

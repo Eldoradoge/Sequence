@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,13 +36,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -69,18 +78,24 @@ fun PlayingCardView(
     isSelected: Boolean,
     isDead: Boolean,
     enabled: Boolean,
+    isBeingDragged: Boolean = false,
     onClick: () -> Unit,
+    onCardCenterChanged: (Offset) -> Unit = {},
+    onDragStart: (Offset) -> Unit = {},
+    onDragBy: (Offset) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {},
     cardWidth: Dp = 62.dp,
     cardHeight: Dp = 90.dp,
     modifier: Modifier = Modifier,
 ) {
     val lift by animateDpAsState(
-        targetValue = if (isSelected) (-10).dp else 0.dp,
+        targetValue = if (isSelected && !isBeingDragged) (-10).dp else 0.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.7f),
         label = "card_lift",
     )
     val scale by animateFloatAsState(
-        targetValue = if (isSelected) 1.07f else 1f,
+        targetValue = if (isSelected && !isBeingDragged) 1.07f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMedium, dampingRatio = 0.72f),
         label = "card_scale",
     )
@@ -97,13 +112,19 @@ fun PlayingCardView(
         label = "card_border",
     )
 
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragBy by rememberUpdatedState(onDragBy)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnDragCancel by rememberUpdatedState(onDragCancel)
+    var cardTopLeftInRoot by remember { mutableStateOf(Offset.Zero) }
+
     val inkColor = if (card.suit.isRed) InkCrimson else InkBlack
     val cardDescription = buildString {
         append("${card.rank.label} of ${card.suit.displayName}")
         when (card.jackType) {
-            JackType.TWO_EYED -> append(", two-eyed wild jack, places chip anywhere")
-            JackType.ONE_EYED -> append(", one-eyed jack, removes enemy chip")
-            JackType.NONE -> Unit
+            JackType.TWO_EYED -> append(", two-eyed wild jack, drag onto any open space")
+            JackType.ONE_EYED -> append(", one-eyed jack, drag onto enemy chip to remove")
+            JackType.NONE -> append(", drag onto matching board space")
         }
         if (isDead) append(", dead card, exchange available")
         if (isSelected) append(", selected")
@@ -118,18 +139,52 @@ fun PlayingCardView(
 
     Surface(
         modifier = modifier
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInRoot()
+                cardTopLeftInRoot = pos
+                onCardCenterChanged(
+                    Offset(
+                        x = pos.x + coords.size.width / 2f,
+                        y = pos.y + coords.size.height / 2f,
+                    ),
+                )
+            }
             .offset(y = lift)
             .scale(scale)
             .width(cardWidth.coerceAtLeast(48.dp))
             .height(cardHeight.coerceAtLeast(72.dp))
             .semantics { contentDescription = cardDescription }
             .testTag("hand_card_${card.id}")
-            .alpha(if (enabled) 1f else 0.72f)
+            .alpha(
+                when {
+                    isBeingDragged -> 0.18f
+                    enabled -> 1f
+                    else -> 0.72f
+                },
+            )
             .clip(RoundedCornerShape(10.dp))
+            .pointerInput(card.id, enabled) {
+                if (!enabled) return@pointerInput
+                detectDragGestures(
+                    onDragStart = { localOffset ->
+                        currentOnDragStart(cardTopLeftInRoot + localOffset)
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        currentOnDragBy(dragAmount)
+                    },
+                    onDragEnd = {
+                        currentOnDragEnd()
+                    },
+                    onDragCancel = {
+                        currentOnDragCancel()
+                    },
+                )
+            }
             .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(10.dp),
         color = Color.Transparent,
-        shadowElevation = if (isSelected) 12.dp else 4.dp,
+        shadowElevation = if (isBeingDragged) 0.dp else if (isSelected) 12.dp else 4.dp,
         border = BorderStroke(if (isSelected) 2.5.dp else 1.4.dp, borderColor),
     ) {
         Box(

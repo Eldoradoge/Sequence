@@ -2,13 +2,17 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,14 +27,29 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import com.example.model.Card
+import com.example.ui.components.DraggedCardToChipOverlay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
@@ -127,7 +146,28 @@ fun GameScreen(
 ) {
     val game = uiState.game ?: return
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val feltPreview = if (LocalInspectionMode.current) painterResource(R.drawable.img_felt_background) else null
+    val touchLiftPx = with(density) { 46.dp.toPx() }
+
+    // Drag-and-drop card-to-chip state in root coordinates
+    var rootOffset by remember { mutableStateOf(Offset.Zero) }
+    var boardGridRect by remember { mutableStateOf<Rect?>(null) }
+    val cardCenters = remember { mutableStateMapOf<Int, Offset>() }
+
+    var activeDragCard by remember { mutableStateOf<Card?>(null) }
+    var dragFingerRoot by remember { mutableStateOf(Offset.Zero) }
+    var isSnappingBack by remember { mutableStateOf(false) }
+    val snapBackOffset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    var lastValidHoverCell by remember { mutableStateOf<GridPos?>(null) }
+
+    // Reset active drag cleanly whenever turn/player/phase changes
+    LaunchedEffect(game.currentPlayerIndex, game.awaitingPassConfirm, game.isGameOver) {
+        activeDragCard = null
+        isSnappingBack = false
+        lastValidHoverCell = null
+    }
 
     BackHandler {
         if (uiState.showVictoryModal) {
@@ -146,8 +186,15 @@ fun GameScreen(
         }
     }
 
-    val validTargets = remember(game.board, game.lockedCells, game.selectedCardId, game.currentPlayerIndex, game.awaitingPassConfirm) {
-        val card = game.selectedCard
+    val effectiveCardForTargets = activeDragCard ?: game.selectedCard
+    val validTargets = remember(
+        game.board,
+        game.lockedCells,
+        effectiveCardForTargets?.id,
+        game.currentPlayerIndex,
+        game.awaitingPassConfirm,
+    ) {
+        val card = effectiveCardForTargets
         if (card == null || game.awaitingPassConfirm || game.currentPlayer.isComputer || game.isGameOver) {
             emptySet()
         } else {
@@ -155,10 +202,135 @@ fun GameScreen(
         }
     }
 
+    // Current floating piece center in root coordinates
+    val floatingCenterRoot = if (isSnappingBack) {
+        snapBackOffset.value
+    } else {
+        Offset(dragFingerRoot.x, dragFingerRoot.y - touchLiftPx)
+    }
+
+    // Hit-test floating piece against the 10x10 inner board grid
+    val hoveredCell: GridPos? = if (activeDragCard != null && !isSnappingBack && boardGridRect != null) {
+        val rect = boardGridRect!!
+        if (rect.width > 0f && rect.height > 0f &&
+            floatingCenterRoot.x >= rect.left && floatingCenterRoot.x <= rect.right &&
+            floatingCenterRoot.y >= rect.top && floatingCenterRoot.y <= rect.bottom
+        ) {
+            val col = (((floatingCenterRoot.x - rect.left) / rect.width) * 10f).toInt().coerceIn(0, 9)
+            val row = (((floatingCenterRoot.y - rect.top) / rect.height) * 10f).toInt().coerceIn(0, 9)
+            GridPos(row, col)
+        } else {
+            null
+        }
+    } else {
+        null
+    }
+
+    val isOverBoard = hoveredCell != null
+    val isHoverValid = hoveredCell != null && hoveredCell in validTargets
+
+    // Tactile tick when magnetizing onto a new valid matching space!
+    LaunchedEffect(hoveredCell, isHoverValid) {
+        if (isHoverValid && hoveredCell != null && hoveredCell != lastValidHoverCell) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            lastValidHoverCell = hoveredCell
+        } else if (!isHoverValid) {
+            lastValidHoverCell = null
+        }
+    }
+
+    // Morph card into chip as it leaves hand and glides toward/over the board
+    val rawMorphTarget = when {
+        activeDragCard == null || isSnappingBack -> 0f
+        isOverBoard -> 1f
+        else -> {
+            val card = activeDragCard!!
+            val origin = cardCenters[card.id] ?: dragFingerRoot
+            val rect = boardGridRect
+            if (rect != null) {
+                val distFromOrigin = (floatingCenterRoot - origin).getDistance()
+                val threshold = with(density) { 110.dp.toPx() }
+                (distFromOrigin / threshold).coerceIn(0f, 0.92f)
+            } else {
+                0f
+            }
+        }
+    }
+    val morphProgress by animateFloatAsState(
+        targetValue = rawMorphTarget,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f),
+        label = "card_to_chip_morph",
+    )
+
+    // Magnetic snap visual position when hovering directly over a valid matching cell
+    val displayedOverlayRoot = if (!isSnappingBack && isHoverValid && hoveredCell != null && boardGridRect != null) {
+        val rect = boardGridRect!!
+        val cellCenter = Offset(
+            x = rect.left + (hoveredCell.col + 0.5f) * (rect.width / 10f),
+            y = rect.top + (hoveredCell.row + 0.5f) * (rect.height / 10f),
+        )
+        Offset(
+            x = floatingCenterRoot.x * 0.25f + cellCenter.x * 0.75f,
+            y = floatingCenterRoot.y * 0.25f + cellCenter.y * 0.75f,
+        )
+    } else {
+        floatingCenterRoot
+    }
+
+    val onStartCardDrag: (Card, Offset) -> Unit = { card, startPos ->
+        if (!isSnappingBack && !game.isGameOver && !game.awaitingPassConfirm && !game.currentPlayer.isComputer) {
+            activeDragCard = card
+            dragFingerRoot = startPos
+            if (game.selectedCardId != card.id) {
+                onSelectCard(card.id)
+            }
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    val onCardDragMove: (Offset) -> Unit = { delta ->
+        if (activeDragCard != null && !isSnappingBack) {
+            dragFingerRoot += delta
+        }
+    }
+
+    val finishCardDrag: (Boolean) -> Unit = { canceled ->
+        val card = activeDragCard
+        if (card != null && !isSnappingBack) {
+            val dropTarget = if (!canceled && isHoverValid) hoveredCell else null
+            if (dropTarget != null) {
+                // Valid drop onto corresponding board card! Play move immediately!
+                activeDragCard = null
+                lastValidHoverCell = null
+                onCellTapped(dropTarget)
+            } else {
+                // Invalid drop or released outside board -> snap smoothly back to hand!
+                if (!canceled && isOverBoard) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+                val startSnap = displayedOverlayRoot
+                val home = cardCenters[card.id] ?: startSnap
+                isSnappingBack = true
+                scope.launch {
+                    snapBackOffset.snapTo(startSnap)
+                    snapBackOffset.animateTo(
+                        targetValue = home,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium, dampingRatio = 0.78f),
+                    )
+                    activeDragCard = null
+                    isSnappingBack = false
+                }
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(FeltDeep),
+            .background(FeltDeep)
+            .onGloballyPositioned { coords ->
+                rootOffset = coords.positionInRoot()
+            },
     ) {
         AsyncImage(
             model = R.drawable.img_felt_background,
@@ -197,7 +369,9 @@ fun GameScreen(
                             shakeCounter = uiState.shakeCounter,
                             shakeIntensity = uiState.shakeIntensity,
                             isZoomed = uiState.isBoardZoomed,
-                            onCellTap = onCellTapped,
+                            hoveredCell = hoveredCell,
+                            isHoverValid = isHoverValid,
+                            onGridBoundsChanged = { boardGridRect = it },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f, fill = false),
@@ -223,11 +397,16 @@ fun GameScreen(
                         LastMoveStrip(game = game)
                         PlayerConsolePanel(
                             game = game,
-                            validTargets = validTargets,
+                            activeDragCardId = activeDragCard?.id,
                             isExpandedLayout = true,
                             onSelectCard = onSelectCard,
                             onClearSelection = onClearSelection,
                             onExchangeDeadCard = onExchangeDeadCard,
+                            onCardCenterChanged = { id, pos -> cardCenters[id] = pos },
+                            onCardDragStart = onStartCardDrag,
+                            onCardDragBy = onCardDragMove,
+                            onCardDragEnd = { finishCardDrag(false) },
+                            onCardDragCancel = { finishCardDrag(true) },
                         )
                     }
                 }
@@ -264,21 +443,40 @@ fun GameScreen(
                             shakeCounter = uiState.shakeCounter,
                             shakeIntensity = uiState.shakeIntensity,
                             isZoomed = uiState.isBoardZoomed,
-                            onCellTap = onCellTapped,
+                            hoveredCell = hoveredCell,
+                            isHoverValid = isHoverValid,
+                            onGridBoundsChanged = { boardGridRect = it },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
 
                     PlayerConsolePanel(
                         game = game,
-                        validTargets = validTargets,
+                        activeDragCardId = activeDragCard?.id,
                         isExpandedLayout = false,
                         onSelectCard = onSelectCard,
                         onClearSelection = onClearSelection,
                         onExchangeDeadCard = onExchangeDeadCard,
+                        onCardCenterChanged = { id, pos -> cardCenters[id] = pos },
+                        onCardDragStart = onStartCardDrag,
+                        onCardDragBy = onCardDragMove,
+                        onCardDragEnd = { finishCardDrag(false) },
+                        onCardDragCancel = { finishCardDrag(true) },
                     )
                 }
             }
+        }
+
+        // Floating dragged card that morphs into the glowing 3D chip!
+        activeDragCard?.let { dragged ->
+            DraggedCardToChipOverlay(
+                card = dragged,
+                team = game.currentPlayer.team,
+                positionInRoot = displayedOverlayRoot - rootOffset,
+                morphProgress = morphProgress,
+                isOverBoard = isOverBoard,
+                isValidHover = isHoverValid,
+            )
         }
 
         // Pass-and-Play Privacy Curtain Overlay
@@ -611,11 +809,16 @@ private fun LastMoveStrip(game: GameState) {
 @Composable
 private fun PlayerConsolePanel(
     game: GameState,
-    validTargets: Set<GridPos>,
+    activeDragCardId: Int?,
     isExpandedLayout: Boolean,
     onSelectCard: (Int) -> Unit,
     onClearSelection: () -> Unit,
     onExchangeDeadCard: () -> Unit,
+    onCardCenterChanged: (Int, Offset) -> Unit,
+    onCardDragStart: (Card, Offset) -> Unit,
+    onCardDragBy: (Offset) -> Unit,
+    onCardDragEnd: () -> Unit,
+    onCardDragCancel: () -> Unit,
 ) {
     val player = game.currentPlayer
     val selectedCard = game.selectedCard
@@ -652,12 +855,14 @@ private fun PlayerConsolePanel(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Turn Owner & Status Row
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -698,7 +903,7 @@ private fun PlayerConsolePanel(
             }
 
             // Contextual Action Chips (Exchange Dead Card / Cancel)
-            if (selectedCard != null && !player.isComputer && !game.awaitingPassConfirm) {
+            if (selectedCard != null && !player.isComputer && !game.awaitingPassConfirm && activeDragCardId == null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -763,7 +968,7 @@ private fun PlayerConsolePanel(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    repeat(player.hand.size) { idx ->
+                    repeat(player.hand.size) {
                         Surface(
                             modifier = Modifier
                                 .padding(horizontal = 3.dp)
@@ -798,29 +1003,64 @@ private fun PlayerConsolePanel(
                             isSelected = game.selectedCardId == card.id,
                             isDead = SequenceGameEngine.isDeadCard(game, card),
                             enabled = !game.isGameOver && !game.awaitingPassConfirm,
+                            isBeingDragged = activeDragCardId == card.id,
                             onClick = { onSelectCard(card.id) },
+                            onCardCenterChanged = { pos -> onCardCenterChanged(card.id, pos) },
+                            onDragStart = { start -> onCardDragStart(card, start) },
+                            onDragBy = onCardDragBy,
+                            onDragEnd = onCardDragEnd,
+                            onDragCancel = onCardDragCancel,
                             cardWidth = 64.dp,
                             cardHeight = 92.dp,
                         )
                     }
                 }
             } else {
-                Row(
+                // Conflict-free fitted card hand (all cards visible at once, zero horizontal scroll fighting drag!)
+                val hand = player.hand
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(top = 12.dp, bottom = 4.dp, start = 4.dp, end = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .height(106.dp)
+                        .padding(top = 12.dp, bottom = 2.dp),
                 ) {
-                    player.hand.forEach { card ->
+                    val count = hand.size.coerceAtLeast(1)
+                    val cardW = when {
+                        count <= 4 -> 66.dp
+                        count == 5 -> 60.dp
+                        count == 6 -> 54.dp
+                        else -> 50.dp
+                    }
+                    val cardH = when {
+                        count <= 4 -> 92.dp
+                        count == 5 -> 88.dp
+                        else -> 82.dp
+                    }
+                    val totalAvailable = maxWidth
+                    val step = if (count <= 1) 0.dp else {
+                        ((totalAvailable - cardW) / (count - 1)).coerceAtMost(cardW + 6.dp)
+                    }
+                    val rowWidth = cardW + step * (count - 1)
+                    val startOffset = ((totalAvailable - rowWidth) / 2f).coerceAtLeast(0.dp)
+
+                    hand.forEachIndexed { idx, card ->
                         PlayingCardView(
                             card = card,
                             isSelected = game.selectedCardId == card.id,
                             isDead = SequenceGameEngine.isDeadCard(game, card),
                             enabled = !game.isGameOver && !game.awaitingPassConfirm,
+                            isBeingDragged = activeDragCardId == card.id,
                             onClick = { onSelectCard(card.id) },
-                            cardWidth = if (player.hand.size <= 5) 66.dp else 56.dp,
-                            cardHeight = if (player.hand.size <= 5) 94.dp else 84.dp,
+                            onCardCenterChanged = { pos -> onCardCenterChanged(card.id, pos) },
+                            onDragStart = { start -> onCardDragStart(card, start) },
+                            onDragBy = onCardDragBy,
+                            onDragEnd = onCardDragEnd,
+                            onDragCancel = onCardDragCancel,
+                            cardWidth = cardW,
+                            cardHeight = cardH,
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .offset(x = startOffset + step * idx),
                         )
                     }
                 }

@@ -106,13 +106,13 @@ fun RulesBottomSheet(onDismiss: () -> Unit) {
                 icon = Icons.Rounded.AutoAwesome,
                 accent = WildCyan,
                 title = "Two-Eyed Jacks (J♣, J♦) — Wild!",
-                body = "Play a two-eyed Jack to place your team's chip on ANY unoccupied space on the board.",
+                body = "Drag a two-eyed Jack onto ANY unoccupied space on the board—it morphs into a wild chip for your team.",
             )
             RuleRow(
                 icon = Icons.Rounded.RemoveRedEye,
                 accent = StrikeFlame,
                 title = "One-Eyed Jacks (J♠, J♥) — Remove!",
-                body = "Play a one-eyed Jack to shatter and remove any enemy chip that is not already locked inside a completed sequence.",
+                body = "Drag a one-eyed Jack onto any enemy chip not locked in a sequence to shatter and remove it.",
             )
             RuleRow(
                 icon = Icons.Rounded.Block,
